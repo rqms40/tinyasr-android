@@ -1,0 +1,23 @@
+# Gradle & Android Studio
+.gradle/
+.idea/
+*.iml
+local.properties
+build/
+app/build/
+app/.cxx/
+captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Fetched third-party source, prebuilt Rust static libs, and downloaded models
+# Re-populate locally with ./scripts/fetch_deps.sh
+native/tinyasr/
+app/src/main/cpp/prebuilt/
+app/src/main/assets/models/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
