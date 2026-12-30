@@ -5,11 +5,19 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,10 +68,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +86,7 @@ import com.tinyasr.lab.engine.ModelCatalog
 import com.tinyasr.lab.engine.ModelPack
 import com.tinyasr.lab.engine.WordToken
 import java.util.Locale
+import kotlin.math.sin
 
 fun copyToClipboard(context: Context, label: String, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -96,6 +109,14 @@ fun formatDuration(sec: Float): String {
     return String.format(Locale.US, "%02d:%02d", m, s)
 }
 
+fun formatPreciseDuration(sec: Float): String {
+    val safe = sec.coerceAtLeast(0f)
+    val m = (safe / 60f).toInt()
+    val s = (safe % 60f).toInt()
+    val tenths = ((safe * 10f).toInt()) % 10
+    return String.format(Locale.US, "%02d:%02d.%d", m, s, tenths)
+}
+
 fun formatBytes(bytes: Long): String {
     val mb = bytes / (1024.0 * 1024.0)
     return String.format(Locale.US, "%.1f MB", mb)
@@ -108,22 +129,40 @@ fun LiveWaveformBar(
     modifier: Modifier = Modifier
 ) {
     val activeColor = MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.tertiary
     val idleColor = MaterialTheme.colorScheme.outlineVariant
 
     Canvas(modifier = modifier) {
         if (amplitudes.isEmpty()) return@Canvas
         val barCount = amplitudes.size
         val step = size.width / barCount
-        val barWidth = (step * 0.54f).coerceAtLeast(3f)
+        val barWidth = (step * 0.56f).coerceAtLeast(3.5f)
         val centerY = size.height / 2f
 
         amplitudes.forEachIndexed { idx, amp ->
-            val boosted = if (isActive) (amp * 3.4f).coerceIn(0.08f, 1f) else 0.08f
-            val h = (size.height * boosted).coerceAtLeast(6f)
+            val normPos = idx.toFloat() / (barCount - 1).coerceAtLeast(1)
+            // Gentle bell-curve envelope for idle aesthetic & smooth edge fade when active
+            val edgeEnvelope = sin(normPos * Math.PI).toFloat().coerceIn(0.28f, 1f)
+            val level = if (isActive) {
+                (amp * 3.8f).coerceIn(0.10f, 1f) * (0.65f + 0.35f * edgeEnvelope)
+            } else {
+                0.12f + 0.14f * edgeEnvelope
+            }
+            val h = (size.height * level).coerceAtLeast(barWidth)
             val x = idx * step + (step - barWidth) / 2f
-            val alpha = if (isActive) 0.45f + 0.55f * (idx.toFloat() / barCount) else 0.5f
+            val color = if (isActive) {
+                val blend = (0.35f + 0.65f * normPos)
+                Color(
+                    red = activeColor.red * (1f - normPos * 0.25f) + accentColor.red * (normPos * 0.25f),
+                    green = activeColor.green * (1f - normPos * 0.25f) + accentColor.green * (normPos * 0.25f),
+                    blue = activeColor.blue * (1f - normPos * 0.25f) + accentColor.blue * (normPos * 0.25f),
+                    alpha = blend
+                )
+            } else {
+                idleColor.copy(alpha = 0.45f)
+            }
             drawRoundRect(
-                color = (if (isActive) activeColor else idleColor).copy(alpha = alpha),
+                color = color,
                 topLeft = Offset(x, centerY - h / 2f),
                 size = Size(barWidth, h),
                 cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
@@ -136,9 +175,27 @@ fun LiveWaveformBar(
 fun MorphingRecordButton(
     isRecording: Boolean,
     enabled: Boolean,
+    liveAmplitude: Float = 0f,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
+    val infinite = rememberInfiniteTransition(label = "rec_pulse")
+    val idleBreath by infinite.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.14f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_scale"
+    )
+    val ampBoost by animateFloatAsState(
+        targetValue = if (isRecording) (1.06f + (liveAmplitude * 1.4f).coerceAtMost(0.32f)) else 1.0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "amp_boost"
+    )
+
     val containerColor by animateColorAsState(
         targetValue = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
         label = "rec_bg"
@@ -148,28 +205,63 @@ fun MorphingRecordButton(
         label = "rec_fg"
     )
     val cornerRadius by animateDpAsState(
-        targetValue = if (isRecording) 22.dp else 36.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (isRecording) 24.dp else 40.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
         label = "rec_corner"
     )
 
-    Surface(
-        modifier = modifier
-            .size(72.dp)
-            .clip(RoundedCornerShape(cornerRadius))
-            .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(cornerRadius),
-        color = if (enabled) containerColor else MaterialTheme.colorScheme.surfaceVariant,
-        tonalElevation = 4.dp,
-        shadowElevation = if (isRecording) 8.dp else 3.dp
+    Box(
+        modifier = modifier.size(96.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                contentDescription = if (isRecording) "Stop recording" else "Start recording",
-                tint = if (enabled) contentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(32.dp)
+        // Outer reactive acoustic halo
+        if (isRecording) {
+            Box(
+                modifier = Modifier
+                    .size(76.dp)
+                    .scale(maxOf(idleBreath, ampBoost))
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.20f))
             )
+        } else if (enabled) {
+            Box(
+                modifier = Modifier
+                    .size(86.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = 1.5.dp,
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            )
+                        ),
+                        shape = CircleShape
+                    )
+            )
+        }
+
+        Surface(
+            modifier = Modifier
+                .size(74.dp)
+                .clip(RoundedCornerShape(cornerRadius))
+                .clickable(enabled = enabled) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onClick()
+                },
+            shape = RoundedCornerShape(cornerRadius),
+            color = if (enabled) containerColor else MaterialTheme.colorScheme.surfaceVariant,
+            tonalElevation = 4.dp,
+            shadowElevation = if (isRecording) 10.dp else 4.dp
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                    contentDescription = if (isRecording) "Stop recording" else "Start recording",
+                    tint = if (enabled) contentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
         }
     }
 }
@@ -190,11 +282,11 @@ fun WordTimestampFlow(
                 Spacer(modifier = Modifier.fillMaxWidth().height(8.dp))
             } else if (token.text.isNotBlank()) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
@@ -204,7 +296,10 @@ fun WordTimestampFlow(
                         )
                         Text(
                             text = String.format(Locale.US, "%.2fs", token.start),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontFeatureSettings = "tnum"
+                            ),
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
@@ -251,20 +346,20 @@ fun LanguagePickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Recognition Language",
+                    text = "Spoken Language",
                     style = MaterialTheme.typography.titleLarge
                 )
                 TextButton(onClick = {
                     onDismiss()
                     onOpenModelsTab()
                 }) {
-                    Text("Get more (75)")
+                    Text("Browse 75")
                 }
             }
 
             ListItem(
-                headlineContent = { Text("Auto-detect with TinyLID", fontWeight = FontWeight.Medium) },
-                supportingContent = { Text("Uses Silero VAD + 4-bit Whisper-tiny LID across installed packs") },
+                headlineContent = { Text("Auto-detect (TinyLID)", fontWeight = FontWeight.Medium) },
+                supportingContent = { Text("Listens ~2s with Silero VAD to pick among installed packs") },
                 leadingContent = {
                     Box(
                         modifier = Modifier
@@ -313,6 +408,7 @@ fun LanguagePickerSheet(
                         headlineContent = {
                             Text(
                                 text = ModelCatalog.languageName(code),
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -410,7 +506,6 @@ fun EngineSettingsSheet(
                 }
             }
 
-            // Beam width selector
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Second-Pass Decoder Beam", style = MaterialTheme.typography.labelLarge)
                 val beamOptions = listOf(1 to "Greedy (Fastest)", 4 to "Beam 4 (Best)")
@@ -426,7 +521,6 @@ fun EngineSettingsSheet(
                 }
             }
 
-            // Thread selector
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Inference Threads", style = MaterialTheme.typography.labelLarge)
                 val threadOptions = listOf(0 to "Auto", 1 to "1", 2 to "2", 4 to "4")
@@ -442,9 +536,8 @@ fun EngineSettingsSheet(
                 }
             }
 
-            // Toggles
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer
             ) {
                 Column {
@@ -500,14 +593,13 @@ fun EngineSettingsSheet(
                 }
             }
 
-            // Context Biasing
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     "Context Biasing (Rare Words & Names)",
                     style = MaterialTheme.typography.labelLarge
                 )
                 Text(
-                    "Boosts custom names, technical jargon, or contact titles using TinyASR's BPE context biasing.",
+                    "Boost custom names, technical terms, or contact titles using TinyASR's BPE vocabulary biasing.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -523,7 +615,7 @@ fun EngineSettingsSheet(
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
-                    label = { Text("Description / Bio") },
+                    label = { Text("Description / Topic") },
                     placeholder = { Text("e.g. Jetpack Compose, Silero VAD, TinyLID") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),

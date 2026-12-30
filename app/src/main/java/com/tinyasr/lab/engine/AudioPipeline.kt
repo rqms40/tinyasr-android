@@ -25,6 +25,7 @@ object AudioPipeline {
 
     @SuppressLint("MissingPermission")
     suspend fun recordStream(
+        shouldContinue: () -> Boolean = { true },
         onChunk: suspend (pcm: FloatArray, rms: Float) -> Unit
     ) = withContext(Dispatchers.IO) {
         val minBuf = AudioRecord.getMinBufferSize(
@@ -49,7 +50,7 @@ object AudioPipeline {
         val shortBuf = ShortArray(1600)
         recorder.startRecording()
         try {
-            while (currentCoroutineContext().isActive) {
+            while (shouldContinue() && currentCoroutineContext().isActive) {
                 val n = recorder.read(shortBuf, 0, shortBuf.size)
                 if (n > 0) {
                     val floats = FloatArray(n)
@@ -61,6 +62,8 @@ object AudioPipeline {
                     }
                     val rms = sqrt(sumSq / n).toFloat().coerceIn(0f, 1f)
                     onChunk(floats, rms)
+                } else if (n < 0) {
+                    break
                 }
             }
         } finally {

@@ -1,16 +1,18 @@
 package com.tinyasr.lab.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -35,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -71,25 +74,46 @@ fun FileScreen(
             .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Action Card
+        // Inviting Hero Import Card
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = "Offline File Transcription & Benchmark",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = "Decodes WAV, MP3, M4A, OGG, or FLAC locally via MediaCodec to 16 kHz mono and runs TinyASR's bounded-RAM full-context pass (~2–3 MiB sliding window).",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.AudioFile,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Transcribe Voice Notes & Audio",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Pick WAV, MP3, M4A, OGG, or FLAC — or share any voice message from Telegram / WhatsApp directly to TinyASR.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -134,16 +158,15 @@ fun FileScreen(
                     ) {
                         Icon(Icons.Rounded.History, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Last Live Clip")
+                        Text("Last Recording")
                     }
                 }
             }
         }
 
-        // Progress Card
         if (fileState.isTranscribing) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -175,7 +198,7 @@ fun FileScreen(
 
                     Text(
                         text = "${(fileState.progress * 100).toInt()}%  •  Decoded ${formatDuration(fileState.positionSec)}",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
@@ -190,8 +213,8 @@ fun FileScreen(
             }
         }
 
-        // Benchmark Result Card
         fileState.result?.let { res ->
+            // Benchmark Result Card
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
@@ -199,11 +222,11 @@ fun FileScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Speed,
@@ -212,27 +235,28 @@ fun FileScreen(
                         )
                         Text(
                             text = String.format(Locale.US, "%.1f× realtime", res.realtimeFactor),
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        MetricColumn("Audio", String.format(Locale.US, "%.1fs", res.audioDurationSec))
-                        MetricColumn("Decode", String.format(Locale.US, "%.2fs", res.decodeTimeSec))
-                        MetricColumn("Words", "${res.words.count { it.text.isNotBlank() }}")
-                        MetricColumn("Beam", "${res.beamWidth}")
+                        StatTile("Audio", String.format(Locale.US, "%.1fs", res.audioDurationSec), Modifier.weight(1f))
+                        StatTile("Decode", String.format(Locale.US, "%.2fs", res.decodeTimeSec), Modifier.weight(1f))
+                        StatTile("Words", "${res.words.count { it.text.isNotBlank() }}", Modifier.weight(1f))
+                        StatTile("Beam", "${res.beamWidth}", Modifier.weight(1f))
                     }
 
                     val langLine = buildString {
-                        append("Language: ${ModelCatalog.languageName(res.languageCode)} (${res.languageCode})")
+                        append("${ModelCatalog.languageName(res.languageCode)} (${res.languageCode})")
                         if (res.detectedByLid && res.lidConfidence != null) {
                             append(" • TinyLID ${(res.lidConfidence * 100).toInt()}%")
                         }
                         if (res.paragraphingEnabled) append(" • TinyPAR")
+                        append(" • Saved to Notes")
                     }
                     Text(
                         text = langLine,
@@ -242,7 +266,6 @@ fun FileScreen(
                 }
             }
 
-            // Transcript Output Card
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -253,17 +276,11 @@ fun FileScreen(
                     modifier = Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = res.fileName,
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    Text(
+                        text = res.fileName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
 
                     if (fileState.showTimestamps) {
                         WordTimestampFlow(words = res.words)
@@ -271,8 +288,8 @@ fun FileScreen(
                         Text(
                             text = res.formattedText.ifBlank { "(No speech detected)" },
                             style = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 17.sp,
-                                lineHeight = 26.sp
+                                fontSize = 18.sp,
+                                lineHeight = 27.sp
                             )
                         )
                     }
@@ -302,7 +319,7 @@ fun FileScreen(
                         ) {
                             Icon(Icons.Rounded.Subtitles, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Copy SRT")
+                            Text("SRT")
                         }
                         OutlinedButton(
                             onClick = { shareText(context, res.fileName, res.formattedText) }
@@ -317,19 +334,28 @@ fun FileScreen(
 }
 
 @Composable
-private fun MetricColumn(label: String, value: String) {
-    Column {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontWeight = FontWeight.SemiBold,
-                fontFeatureSettings = "tnum"
+private fun StatTile(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                )
             )
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

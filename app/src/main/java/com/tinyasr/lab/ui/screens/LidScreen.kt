@@ -1,6 +1,8 @@
 package com.tinyasr.lab.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -60,33 +63,44 @@ fun LidScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Icon(
-                        Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "TinyLID — 78-Language Spoken ID",
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.tertiaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "TinyLID — 78-Language Detector",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "4-bit Whisper-tiny (~3.9 MiB) + Silero VAD speech isolation running 100% offline.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                Text(
-                    text = "4-bit quantized Whisper-tiny encoder (~3.9 MiB) paired with Silero VAD speech extraction. Filters out music and silence before predicting the spoken language offline.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
@@ -124,9 +138,9 @@ fun LidScreen(
                         MorphingRecordButton(
                             isRecording = lid.isRecording,
                             enabled = !state.isInitializing && !lid.isAnalyzing,
+                            liveAmplitude = lid.waveform.lastOrNull() ?: 0f,
                             onClick = onToggleRecord
                         )
-                        Spacer(Modifier.height(6.dp))
                         Text(
                             text = if (lid.isRecording) {
                                 String.format(Locale.US, "Listening %.1fs / 10s", lid.recordedSec)
@@ -152,7 +166,7 @@ fun LidScreen(
 
         if (lid.isAnalyzing) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -192,7 +206,7 @@ fun LidScreen(
                                 Text(
                                     text = String.format(
                                         Locale.US,
-                                        "VAD kept %.1fs speech of %.1fs • %d ms inference",
+                                        "VAD kept %.1fs speech of %.1fs • %d ms",
                                         res.speechAudioSec,
                                         res.totalAudioSec,
                                         res.inferenceMs
@@ -216,7 +230,7 @@ fun LidScreen(
                                 onClick = { onUseDetectedLanguage(top.code) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Transcribe in ${top.displayName}")
+                                Text("Record in ${top.displayName}")
                                 Spacer(Modifier.width(8.dp))
                                 Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(18.dp))
                             }

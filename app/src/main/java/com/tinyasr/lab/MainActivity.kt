@@ -1,13 +1,20 @@
 package com.tinyasr.lab
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,14 +25,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -49,36 +59,57 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tinyasr.lab.ui.AppTab
 import com.tinyasr.lab.ui.TinyAsrViewModel
+import com.tinyasr.lab.ui.ToolsSubTab
 import com.tinyasr.lab.ui.components.EngineSettingsSheet
 import com.tinyasr.lab.ui.components.LanguagePickerSheet
-import com.tinyasr.lab.ui.screens.FileScreen
-import com.tinyasr.lab.ui.screens.LidScreen
 import com.tinyasr.lab.ui.screens.LiveScreen
 import com.tinyasr.lab.ui.screens.ModelsScreen
+import com.tinyasr.lab.ui.screens.NotesScreen
+import com.tinyasr.lab.ui.screens.ToolsScreen
 import com.tinyasr.lab.ui.theme.TinyAsrTheme
 
 class MainActivity : ComponentActivity() {
+
+    private val viewModel: TinyAsrViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        extractSharedAudioUri(intent)?.let { viewModel.handleSharedAudioUri(it) }
         setContent {
             TinyAsrTheme {
-                TinyAsrApp()
+                TinyAsrApp(viewModel = viewModel)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractSharedAudioUri(intent)?.let { viewModel.handleSharedAudioUri(it) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractSharedAudioUri(intent: Intent?): Uri? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TinyAsrApp(viewModel: TinyAsrViewModel = viewModel()) {
+fun TinyAsrApp(viewModel: TinyAsrViewModel) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -93,7 +124,7 @@ fun TinyAsrApp(viewModel: TinyAsrViewModel = viewModel()) {
         if (granted) {
             pendingMicAction?.invoke()
         } else {
-            viewModel.showMessage("Microphone permission is required for live recording")
+            viewModel.showMessage("Microphone permission is required for recording")
         }
         pendingMicAction = null
     }
@@ -137,24 +168,41 @@ fun TinyAsrApp(viewModel: TinyAsrViewModel = viewModel()) {
         topBar = {
             TopAppBar(
                 title = {
+                    val headerTitle = when (state.currentTab) {
+                        AppTab.Live -> "TinyASR"
+                        AppTab.Notes -> "Voice Notes"
+                        AppTab.Tools -> "Import & Detect"
+                        AppTab.Models -> "Offline Models"
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "TinyASR",
+                            text = headerTitle,
                             fontWeight = FontWeight.SemiBold
                         )
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
                         ) {
-                            Text(
-                                text = "OFFLINE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Text(
+                                    text = "On-Device",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
                         }
                     }
                 },
@@ -173,20 +221,30 @@ fun TinyAsrApp(viewModel: TinyAsrViewModel = viewModel()) {
                 NavigationBarItem(
                     selected = state.currentTab == AppTab.Live,
                     onClick = { viewModel.selectTab(AppTab.Live) },
-                    icon = { Icon(Icons.Rounded.Mic, contentDescription = "Live") },
-                    label = { Text("Live") }
+                    icon = { Icon(Icons.Rounded.Mic, contentDescription = "Record") },
+                    label = { Text("Record") }
                 )
                 NavigationBarItem(
-                    selected = state.currentTab == AppTab.File,
-                    onClick = { viewModel.selectTab(AppTab.File) },
-                    icon = { Icon(Icons.Rounded.AudioFile, contentDescription = "File") },
-                    label = { Text("File") }
+                    selected = state.currentTab == AppTab.Notes,
+                    onClick = { viewModel.selectTab(AppTab.Notes) },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (state.notes.notes.isNotEmpty()) {
+                                    Badge { Text("${state.notes.notes.size}") }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Notes, contentDescription = "Notes")
+                        }
+                    },
+                    label = { Text("Notes") }
                 )
                 NavigationBarItem(
-                    selected = state.currentTab == AppTab.Lid,
-                    onClick = { viewModel.selectTab(AppTab.Lid) },
-                    icon = { Icon(Icons.Rounded.Language, contentDescription = "Detect") },
-                    label = { Text("Detect") }
+                    selected = state.currentTab == AppTab.Tools,
+                    onClick = { viewModel.selectTab(AppTab.Tools) },
+                    icon = { Icon(Icons.Rounded.AudioFile, contentDescription = "Import") },
+                    label = { Text("Import") }
                 )
                 NavigationBarItem(
                     selected = state.currentTab == AppTab.Models,
@@ -231,7 +289,7 @@ fun TinyAsrApp(viewModel: TinyAsrViewModel = viewModel()) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.errorContainer
                         ) {
                             Row(
@@ -258,45 +316,64 @@ fun TinyAsrApp(viewModel: TinyAsrViewModel = viewModel()) {
                         }
                     }
 
-                    when (state.currentTab) {
-                        AppTab.Live -> LiveScreen(
-                            state = state,
-                            onToggleRecording = { requireMicPermission(viewModel::toggleLiveRecording) },
-                            onOpenLanguagePicker = { showLanguageSheet = true },
-                            onOpenSettings = { showSettingsSheet = true },
-                            onToggleTimestamps = viewModel::toggleLiveTimestamps,
-                            onClear = viewModel::clearLiveTranscript,
-                            onCopiedMessage = viewModel::showMessage,
-                            modifier = Modifier.weight(1f)
-                        )
-                        AppTab.File -> FileScreen(
-                            state = state,
-                            onPickAudioFile = { filePickerLauncher.launch(arrayOf("audio/*")) },
-                            onTranscribeLastRecording = viewModel::transcribeLastRecording,
-                            onToggleAutoDetect = viewModel::setFileAutoDetect,
-                            onToggleTimestamps = viewModel::toggleFileTimestamps,
-                            onCancel = viewModel::cancelFileTranscription,
-                            onCopiedMessage = viewModel::showMessage,
-                            modifier = Modifier.weight(1f)
-                        )
-                        AppTab.Lid -> LidScreen(
-                            state = state,
-                            onToggleRecord = { requireMicPermission(viewModel::toggleLidRecording) },
-                            onPickFileForLid = { lidFilePickerLauncher.launch(arrayOf("audio/*")) },
-                            onToggleExactMode = viewModel::setLidExactMode,
-                            onToggleRestrict = viewModel::setLidRestrictToInstalled,
-                            onUseDetectedLanguage = viewModel::jumpToLiveWithDetectedLanguage,
-                            modifier = Modifier.weight(1f)
-                        )
-                        AppTab.Models -> ModelsScreen(
-                            state = state,
-                            onSearchChange = viewModel::updateModelSearch,
-                            onDownloadPack = viewModel::downloadModelPack,
-                            onCancelDownload = viewModel::cancelModelDownload,
-                            onDeletePack = viewModel::deleteModelPack,
-                            onActivatePack = viewModel::activateModelPack,
-                            modifier = Modifier.weight(1f)
-                        )
+                    Crossfade(
+                        targetState = state.currentTab,
+                        animationSpec = tween(180),
+                        modifier = Modifier.weight(1f),
+                        label = "tab_crossfade"
+                    ) { tab ->
+                        when (tab) {
+                            AppTab.Live -> LiveScreen(
+                                state = state,
+                                onToggleRecording = { requireMicPermission(viewModel::toggleLiveRecording) },
+                                onOpenLanguagePicker = { showLanguageSheet = true },
+                                onOpenSettings = { showSettingsSheet = true },
+                                onToggleTimestamps = viewModel::toggleLiveTimestamps,
+                                onEnableAutoDetect = { viewModel.setLiveAutoDetect(true) },
+                                onGoImport = {
+                                    viewModel.selectTab(AppTab.Tools)
+                                    viewModel.selectToolsSubTab(ToolsSubTab.File)
+                                },
+                                onClear = viewModel::clearLiveTranscript,
+                                onOpenSavedNote = viewModel::openNote,
+                                onCopiedMessage = viewModel::showMessage
+                            )
+                            AppTab.Notes -> NotesScreen(
+                                state = state,
+                                onSearchChange = viewModel::updateNotesSearch,
+                                onOpenNote = viewModel::openNote,
+                                onCloseNote = viewModel::closeOpenedNote,
+                                onTogglePlay = viewModel::togglePlayNote,
+                                onSeekNote = { note, sec -> viewModel.seekNoteTo(note, sec) },
+                                onRenameNote = viewModel::renameNote,
+                                onDeleteNote = viewModel::deleteNote,
+                                onGoRecord = { viewModel.selectTab(AppTab.Live) },
+                                onCopiedMessage = viewModel::showMessage
+                            )
+                            AppTab.Tools -> ToolsScreen(
+                                state = state,
+                                onSelectSubTab = viewModel::selectToolsSubTab,
+                                onPickAudioFile = { filePickerLauncher.launch(arrayOf("audio/*")) },
+                                onTranscribeLastRecording = viewModel::transcribeLastRecording,
+                                onToggleFileAutoDetect = viewModel::setFileAutoDetect,
+                                onToggleFileTimestamps = viewModel::toggleFileTimestamps,
+                                onCancelFile = viewModel::cancelFileTranscription,
+                                onToggleLidRecord = { requireMicPermission(viewModel::toggleLidRecording) },
+                                onPickFileForLid = { lidFilePickerLauncher.launch(arrayOf("audio/*")) },
+                                onToggleLidExact = viewModel::setLidExactMode,
+                                onToggleLidRestrict = viewModel::setLidRestrictToInstalled,
+                                onUseDetectedLanguage = viewModel::jumpToLiveWithDetectedLanguage,
+                                onCopiedMessage = viewModel::showMessage
+                            )
+                            AppTab.Models -> ModelsScreen(
+                                state = state,
+                                onSearchChange = viewModel::updateModelSearch,
+                                onDownloadPack = viewModel::downloadModelPack,
+                                onCancelDownload = viewModel::cancelModelDownload,
+                                onDeletePack = viewModel::deleteModelPack,
+                                onActivatePack = viewModel::activateModelPack
+                            )
+                        }
                     }
                 }
             }

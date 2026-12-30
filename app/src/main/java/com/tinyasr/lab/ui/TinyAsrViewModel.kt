@@ -1,6 +1,7 @@
 package com.tinyasr.lab.ui
 
 import android.app.Application
+import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -15,18 +16,26 @@ import com.tinyasr.lab.engine.LidResult
 import com.tinyasr.lab.engine.ModelCatalog
 import com.tinyasr.lab.engine.ModelPack
 import com.tinyasr.lab.engine.ModelRepository
+import com.tinyasr.lab.engine.NotesRepository
 import com.tinyasr.lab.engine.TinyAsrEngineManager
+import com.tinyasr.lab.engine.VoiceNote
 import com.tinyasr.lab.engine.WordToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
-enum class AppTab { Live, File, Lid, Models }
+enum class AppTab { Live, Notes, Tools, Models }
+enum class ToolsSubTab { File, Detect }
 
 data class LiveUiState(
     val isRecording: Boolean = false,
@@ -45,7 +54,8 @@ data class LiveUiState(
     val avgPushMs: Float = 0f,
     val showTimestamps: Boolean = false,
     val waveform: List<Float> = List(48) { 0.04f },
-    val hasLastRecording: Boolean = false
+    val hasLastRecording: Boolean = false,
+    val lastSavedNoteId: String? = null
 ) {
     val formattedCommitted: String
         get() = AsrJsonParser.formatWords(committedWords)
@@ -55,6 +65,19 @@ data class LiveUiState(
 
     val hasAnyText: Boolean
         get() = committedWords.isNotEmpty() || partialOpen.isNotEmpty() || partialTail.isNotEmpty()
+}
+
+data class NotesUiState(
+    val notes: List<VoiceNote> = emptyList(),
+    val searchQuery: String = "",
+    val openedNoteId: String? = null,
+    val playingNoteId: String? = null,
+    val isPlaying: Boolean = false,
+    val playbackPositionSec: Float = 0f,
+    val playbackDurationSec: Float = 0f
+) {
+    val openedNote: VoiceNote?
+        get() = notes.firstOrNull { it.id == openedNoteId }
 }
 
 data class FileUiState(
@@ -94,8 +117,10 @@ data class MainUiState(
     val activeThreads: Int = 1,
     val loadedChunkMs: Int = 0,
     val currentTab: AppTab = AppTab.Live,
+    val toolsSubTab: ToolsSubTab = ToolsSubTab.File,
     val settings: EngineSettings = EngineSettings(),
     val live: LiveUiState = LiveUiState(),
+    val notes: NotesUiState = NotesUiState(),
     val file: FileUiState = FileUiState(),
     val lid: LidUiState = LidUiState(),
     val models: ModelsUiState = ModelsUiState(),
@@ -107,15 +132,22 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
 
     private val appContext = application.applicationContext
     private val repository = ModelRepository(appContext)
+    private val notesRepository = NotesRepository(appContext)
     private val engine = TinyAsrEngineManager(repository)
     private val lastRecordingFile = File(appContext.cacheDir, "last_recording.wav")
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
+    private val liveKeepRecording = AtomicBoolean(false)
+    private val lidKeepRecording = AtomicBoolean(false)
+
     private var liveJob: Job? = null
     private var fileJob: Job? = null
     private var lidJob: Job? = null
+    private var playbackPollJob: Job? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var pendingSharedUri: Uri? = null
     private val downloadJobs = mutableMapOf<String, Job>()
 
     init {
@@ -126,6 +158,9 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun bootstrapEngine() {
         try {
+            val savedNotes = notesRepository.loadAll()
+            _uiState.update { it.copy(notes = it.notes.copy(notes = savedNotes)) }
+
             repository.ensureCoreModelsExtracted { msg ->
                 _uiState.update { it.copy(initStatus = msg) }
             }
@@ -145,6 +180,10 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                     live = it.live.copy(hasLastRecording = lastRecordingFile.exists())
                 )
             }
+            pendingSharedUri?.let { uri ->
+                pendingSharedUri = null
+                handleSharedAudioUri(uri)
+            }
         } catch (e: Exception) {
             _uiState.update {
                 it.copy(
@@ -157,6 +196,25 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectTab(tab: AppTab) {
         _uiState.update { it.copy(currentTab = tab) }
+    }
+
+    fun selectToolsSubTab(subTab: ToolsSubTab) {
+        _uiState.update { it.copy(toolsSubTab = subTab) }
+    }
+
+    fun handleSharedAudioUri(uri: Uri) {
+        if (_uiState.value.isInitializing) {
+            pendingSharedUri = uri
+            return
+        }
+        _uiState.update {
+            it.copy(
+                currentTab = AppTab.Tools,
+                toolsSubTab = ToolsSubTab.File,
+                file = it.file.copy(autoDetectLanguage = true)
+            )
+        }
+        transcribeAudioUri(uri)
     }
 
     fun dismissError() {
@@ -197,7 +255,7 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
         updateSettings(_uiState.value.settings.copy(contextBiasing = biasing))
     }
 
-    // ---------------- LIVE DICTATION ----------------
+    // ---------------- LIVE VOICE NOTE RECORDING ----------------
 
     fun selectLiveLanguage(pack: ModelPack, langCode: String) {
         if (_uiState.value.live.isRecording) return
@@ -245,7 +303,8 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                     lastEouAt = null,
                     elapsedSec = 0f,
                     avgPushMs = 0f,
-                    lidDetectedNote = null
+                    lidDetectedNote = null,
+                    lastSavedNoteId = null
                 )
             )
         }
@@ -260,14 +319,19 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun startLiveRecording() {
-        if (_uiState.value.isInitializing || _uiState.value.live.isRecording) return
+        if (_uiState.value.isInitializing || _uiState.value.live.isRecording || _uiState.value.live.isFinalizing) {
+            return
+        }
+        stopPlayback()
         if (_uiState.value.lid.isRecording) stopLidRecording()
 
+        liveKeepRecording.set(true)
         liveJob = viewModelScope.launch {
             val recordedChunks = mutableListOf<FloatArray>()
             val pendingLidBuffer = mutableListOf<FloatArray>()
             var pendingLidSamples = 0
             var sessionStarted = false
+            var resolvedLang = _uiState.value.live.selectedLangCode
             var totalSamples = 0
             var pushCount = 0
             var pushTotalMs = 0.0
@@ -289,7 +353,8 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                         elapsedSec = 0f,
                         avgPushMs = 0f,
                         activeSessionLang = if (autoDetect) null else initialLive.selectedLangCode,
-                        lidDetectedNote = if (autoDetect) "Listening to detect language…" else null
+                        lidDetectedNote = if (autoDetect) "Listening to detect language…" else null,
+                        lastSavedNoteId = null
                     ),
                     errorBanner = null
                 )
@@ -299,13 +364,13 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                 if (!autoDetect) {
                     val pack = ModelCatalog.packs.first { it.id == initialLive.selectedPackId }
                     engine.ensurePackLoaded(pack, settings)
-                    val actualLang = engine.startLiveSession(initialLive.selectedLangCode, settings)
+                    resolvedLang = engine.startLiveSession(initialLive.selectedLangCode, settings)
                     sessionStarted = true
                     refreshModelInventory()
-                    _uiState.update { it.copy(live = it.live.copy(activeSessionLang = actualLang)) }
+                    _uiState.update { it.copy(live = it.live.copy(activeSessionLang = resolvedLang)) }
                 }
 
-                AudioPipeline.recordStream { chunk, rms ->
+                AudioPipeline.recordStream(shouldContinue = { liveKeepRecording.get() }) { chunk, rms ->
                     recordedChunks += chunk
                     totalSamples += chunk.size
                     val elapsed = totalSamples / AudioPipeline.SAMPLE_RATE.toFloat()
@@ -318,7 +383,6 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                     if (!sessionStarted) {
                         pendingLidBuffer += chunk
                         pendingLidSamples += chunk.size
-                        // Wait for ~2.2 seconds of audio before running TinyLID
                         if (pendingLidSamples >= AudioPipeline.SAMPLE_RATE * 22 / 10) {
                             val combined = concatChunks(pendingLidBuffer)
                             val installedIds = repository.installedPackIds()
@@ -339,12 +403,12 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                                 Triple(
                                     fallbackPack,
                                     initialLive.selectedLangCode,
-                                    "No speech detected yet — using ${ModelCatalog.languageName(initialLive.selectedLangCode)}"
+                                    "Using ${ModelCatalog.languageName(initialLive.selectedLangCode)}"
                                 )
                             }
 
                             engine.ensurePackLoaded(targetPack, settings)
-                            val actualLang = engine.startLiveSession(targetLang, settings)
+                            resolvedLang = engine.startLiveSession(targetLang, settings)
                             sessionStarted = true
                             refreshModelInventory()
 
@@ -358,8 +422,8 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                                 it.copy(
                                     live = it.live.copy(
                                         selectedPackId = targetPack.id,
-                                        selectedLangCode = actualLang,
-                                        activeSessionLang = actualLang,
+                                        selectedLangCode = resolvedLang,
+                                        activeSessionLang = resolvedLang,
                                         lidDetectedNote = note,
                                         avgPushMs = (pushTotalMs / pushCount).toFloat()
                                     )
@@ -381,15 +445,15 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                 }
-            } catch (ce: CancellationException) {
-                // Normal stop path: finalize the session for full-context second-pass & TinyPAR
+
+                // Graceful stop: finalize on the active coroutine (NonCancellable protects against sudden teardown)
                 _uiState.update { it.copy(live = it.live.copy(isRecording = false, isFinalizing = true)) }
-                try {
+                withContext(NonCancellable) {
                     if (!sessionStarted && pendingLidBuffer.isNotEmpty()) {
                         val combined = concatChunks(pendingLidBuffer)
                         val pack = ModelCatalog.packs.first { it.id == _uiState.value.live.selectedPackId }
                         engine.ensurePackLoaded(pack, settings)
-                        engine.startLiveSession(_uiState.value.live.selectedLangCode, settings)
+                        resolvedLang = engine.startLiveSession(_uiState.value.live.selectedLangCode, settings)
                         applyLiveEvents(engine.pushLiveAudio(combined))
                         sessionStarted = true
                     }
@@ -397,39 +461,56 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                         val finalEvents = engine.finishLiveSession()
                         applyLiveEvents(finalEvents)
                     }
-                    if (recordedChunks.isNotEmpty()) {
-                        val fullPcm = concatChunks(recordedChunks)
-                        if (fullPcm.size > AudioPipeline.SAMPLE_RATE / 2) {
-                            AudioPipeline.savePcmAsWav(lastRecordingFile, fullPcm)
+
+                    val fullPcm = if (recordedChunks.isNotEmpty()) concatChunks(recordedChunks) else null
+                    if (fullPcm != null && fullPcm.size > AudioPipeline.SAMPLE_RATE / 2) {
+                        AudioPipeline.savePcmAsWav(lastRecordingFile, fullPcm)
+                    }
+
+                    val finalWords = _uiState.value.live.committedWords
+                    val hasMeaningfulAudio = fullPcm != null && fullPcm.size >= AudioPipeline.SAMPLE_RATE
+                    if (finalWords.isNotEmpty() || hasMeaningfulAudio) {
+                        val saved = notesRepository.saveNewNote(
+                            pcm = fullPcm,
+                            languageCode = resolvedLang,
+                            sourceType = "LIVE",
+                            beamWidth = settings.beamWidth,
+                            words = finalWords
+                        )
+                        val allNotes = notesRepository.loadAll()
+                        _uiState.update {
+                            it.copy(
+                                notes = it.notes.copy(notes = allNotes),
+                                live = it.live.copy(lastSavedNoteId = saved.id),
+                                snackbarMessage = "Voice note saved"
+                            )
                         }
                     }
-                } catch (e: Exception) {
-                    _uiState.update { it.copy(errorBanner = "Finalize error: ${e.message}") }
-                } finally {
-                    _uiState.update {
-                        it.copy(
-                            live = it.live.copy(
-                                isRecording = false,
-                                isFinalizing = false,
-                                partialOpen = emptyList(),
-                                partialTail = emptyList(),
-                                waveform = List(48) { 0.04f },
-                                hasLastRecording = lastRecordingFile.exists()
-                            )
-                        )
-                    }
+                }
+            } catch (ce: CancellationException) {
+                withContext(NonCancellable) {
+                    engine.cancelLiveSession()
                 }
                 throw ce
             } catch (e: Exception) {
-                engine.cancelLiveSession()
+                withContext(NonCancellable) {
+                    engine.cancelLiveSession()
+                }
+                _uiState.update {
+                    it.copy(errorBanner = e.message ?: "Live recording failed")
+                }
+            } finally {
+                liveKeepRecording.set(false)
                 _uiState.update {
                     it.copy(
                         live = it.live.copy(
                             isRecording = false,
                             isFinalizing = false,
-                            waveform = List(48) { 0.04f }
-                        ),
-                        errorBanner = e.message ?: "Live recording failed"
+                            partialOpen = emptyList(),
+                            partialTail = emptyList(),
+                            waveform = List(48) { 0.04f },
+                            hasLastRecording = lastRecordingFile.exists()
+                        )
                     )
                 }
             }
@@ -437,8 +518,7 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun stopLiveRecording() {
-        liveJob?.cancel()
-        liveJob = null
+        liveKeepRecording.set(false)
     }
 
     private fun applyLiveEvents(events: List<AsrEvent>) {
@@ -452,12 +532,8 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
 
             for (ev in events) {
                 when (ev) {
-                    is AsrEvent.Commit -> {
-                        committed = committed + ev.words
-                    }
-                    is AsrEvent.Replace -> {
-                        committed = ev.words
-                    }
+                    is AsrEvent.Commit -> committed = committed + ev.words
+                    is AsrEvent.Replace -> committed = ev.words
                     is AsrEvent.Partial -> {
                         open = ev.open
                         tail = ev.tail
@@ -480,6 +556,173 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    // ---------------- VOICE NOTES LIBRARY & AUDIO PLAYBACK ----------------
+
+    fun updateNotesSearch(query: String) {
+        _uiState.update { it.copy(notes = it.notes.copy(searchQuery = query)) }
+    }
+
+    fun openNote(noteId: String) {
+        _uiState.update {
+            it.copy(
+                currentTab = AppTab.Notes,
+                notes = it.notes.copy(openedNoteId = noteId)
+            )
+        }
+    }
+
+    fun closeOpenedNote() {
+        stopPlayback()
+        _uiState.update { it.copy(notes = it.notes.copy(openedNoteId = null)) }
+    }
+
+    fun renameNote(note: VoiceNote, newTitle: String) {
+        viewModelScope.launch {
+            notesRepository.updateTitle(note, newTitle)
+            val all = notesRepository.loadAll()
+            _uiState.update { it.copy(notes = it.notes.copy(notes = all)) }
+            showMessage("Title updated")
+        }
+    }
+
+    fun deleteNote(noteId: String) {
+        if (_uiState.value.notes.playingNoteId == noteId) {
+            stopPlayback()
+        }
+        viewModelScope.launch {
+            notesRepository.deleteNote(noteId)
+            val all = notesRepository.loadAll()
+            _uiState.update {
+                it.copy(
+                    notes = it.notes.copy(
+                        notes = all,
+                        openedNoteId = if (it.notes.openedNoteId == noteId) null else it.notes.openedNoteId
+                    )
+                )
+            }
+            showMessage("Note deleted")
+        }
+    }
+
+    fun togglePlayNote(note: VoiceNote) {
+        val path = note.audioFilePath
+        if (path.isNullOrBlank() || !File(path).exists()) {
+            showMessage("No audio file saved for this note")
+            return
+        }
+        val current = _uiState.value.notes
+        if (current.playingNoteId == note.id && mediaPlayer != null) {
+            val mp = mediaPlayer!!
+            if (mp.isPlaying) {
+                mp.pause()
+                playbackPollJob?.cancel()
+                _uiState.update { it.copy(notes = it.notes.copy(isPlaying = false)) }
+            } else {
+                mp.start()
+                startPlaybackPolling()
+                _uiState.update { it.copy(notes = it.notes.copy(isPlaying = true)) }
+            }
+            return
+        }
+
+        startNewNotePlayback(note, startAtSec = 0f)
+    }
+
+    fun seekNoteTo(note: VoiceNote, targetSec: Float, autoPlay: Boolean = true) {
+        val path = note.audioFilePath
+        if (path.isNullOrBlank() || !File(path).exists()) return
+
+        if (_uiState.value.notes.playingNoteId == note.id && mediaPlayer != null) {
+            val mp = mediaPlayer!!
+            val targetMs = (targetSec * 1000f).toInt().coerceIn(0, mp.duration.coerceAtLeast(0))
+            mp.seekTo(targetMs)
+            _uiState.update { it.copy(notes = it.notes.copy(playbackPositionSec = targetMs / 1000f)) }
+            if (autoPlay && !mp.isPlaying) {
+                mp.start()
+                startPlaybackPolling()
+                _uiState.update { it.copy(notes = it.notes.copy(isPlaying = true)) }
+            }
+        } else {
+            startNewNotePlayback(note, startAtSec = targetSec)
+        }
+    }
+
+    private fun startNewNotePlayback(note: VoiceNote, startAtSec: Float) {
+        val path = note.audioFilePath ?: return
+        stopPlayback()
+        try {
+            val mp = MediaPlayer().apply {
+                setDataSource(path)
+                prepare()
+                val seekMs = (startAtSec * 1000f).toInt().coerceIn(0, duration.coerceAtLeast(0))
+                if (seekMs > 0) seekTo(seekMs)
+                setOnCompletionListener {
+                    playbackPollJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            notes = it.notes.copy(
+                                isPlaying = false,
+                                playbackPositionSec = 0f
+                            )
+                        )
+                    }
+                }
+                start()
+            }
+            mediaPlayer = mp
+            _uiState.update {
+                it.copy(
+                    notes = it.notes.copy(
+                        playingNoteId = note.id,
+                        isPlaying = true,
+                        playbackPositionSec = startAtSec,
+                        playbackDurationSec = (mp.duration / 1000f).coerceAtLeast(note.audioDurationSec)
+                    )
+                )
+            }
+            startPlaybackPolling()
+        } catch (e: Exception) {
+            showMessage("Playback error: ${e.message}")
+            stopPlayback()
+        }
+    }
+
+    private fun startPlaybackPolling() {
+        playbackPollJob?.cancel()
+        playbackPollJob = viewModelScope.launch {
+            while (isActive) {
+                val mp = mediaPlayer ?: break
+                if (!mp.isPlaying) break
+                val posSec = mp.currentPosition / 1000f
+                _uiState.update { it.copy(notes = it.notes.copy(playbackPositionSec = posSec)) }
+                delay(50)
+            }
+        }
+    }
+
+    fun stopPlayback() {
+        playbackPollJob?.cancel()
+        playbackPollJob = null
+        mediaPlayer?.let { mp ->
+            try {
+                if (mp.isPlaying) mp.stop()
+            } catch (_: Exception) {
+            }
+            mp.release()
+        }
+        mediaPlayer = null
+        _uiState.update {
+            it.copy(
+                notes = it.notes.copy(
+                    playingNoteId = null,
+                    isPlaying = false,
+                    playbackPositionSec = 0f,
+                    playbackDurationSec = 0f
+                )
+            )
+        }
+    }
+
     // ---------------- FILE TRANSCRIPTION & BENCHMARK ----------------
 
     fun setFileAutoDetect(enabled: Boolean) {
@@ -492,7 +735,7 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
 
     fun transcribeLastRecording() {
         if (!lastRecordingFile.exists()) {
-            showMessage("Record something in the Live tab first.")
+            showMessage("Record a voice note in the Live tab first.")
             return
         }
         transcribeAudioUri(Uri.fromFile(lastRecordingFile), "Last Live Recording (WAV)")
@@ -591,14 +834,28 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
+                // Automatically save imported transcription to Notes so it's searchable & playable
+                notesRepository.saveNewNote(
+                    pcm = pcm,
+                    languageCode = benchmark.languageCode,
+                    sourceType = "FILE",
+                    sourceFileName = benchmark.fileName,
+                    realtimeFactor = benchmark.realtimeFactor,
+                    beamWidth = benchmark.beamWidth,
+                    words = benchmark.words
+                )
+                val allNotes = notesRepository.loadAll()
+
                 _uiState.update {
                     it.copy(
+                        notes = it.notes.copy(notes = allNotes),
                         file = it.file.copy(
                             isTranscribing = false,
                             statusText = null,
                             progress = 1f,
                             result = benchmark
-                        )
+                        ),
+                        snackbarMessage = "Transcription saved to Notes"
                     )
                 }
             } catch (ce: CancellationException) {
@@ -641,9 +898,13 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun startLidRecording() {
-        if (_uiState.value.isInitializing || _uiState.value.lid.isRecording) return
+        if (_uiState.value.isInitializing || _uiState.value.lid.isRecording || _uiState.value.lid.isAnalyzing) {
+            return
+        }
+        stopPlayback()
         if (_uiState.value.live.isRecording) stopLiveRecording()
 
+        lidKeepRecording.set(true)
         lidJob = viewModelScope.launch {
             val chunks = mutableListOf<FloatArray>()
             var totalSamples = 0
@@ -659,7 +920,7 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             try {
-                AudioPipeline.recordStream { pcm, rms ->
+                AudioPipeline.recordStream(shouldContinue = { lidKeepRecording.get() }) { pcm, rms ->
                     chunks += pcm
                     totalSamples += pcm.size
                     val sec = totalSamples / AudioPipeline.SAMPLE_RATE.toFloat()
@@ -667,12 +928,11 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                         val nextWave = st.lid.waveform.drop(1) + rms.coerceIn(0.04f, 1f)
                         st.copy(lid = st.lid.copy(waveform = nextWave, recordedSec = sec))
                     }
-                    // Auto-stop after 10 seconds to keep tests snappy
                     if (sec >= 10f) {
-                        throw CancellationException("Auto-stop after 10s")
+                        lidKeepRecording.set(false)
                     }
                 }
-            } catch (ce: CancellationException) {
+
                 if (chunks.isNotEmpty()) {
                     analyzeLidPcm(concatChunks(chunks))
                 } else {
@@ -680,6 +940,11 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                         it.copy(lid = it.lid.copy(isRecording = false, isAnalyzing = false))
                     }
                 }
+            } catch (ce: CancellationException) {
+                _uiState.update {
+                    it.copy(lid = it.lid.copy(isRecording = false, isAnalyzing = false))
+                }
+                throw ce
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -687,13 +952,14 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
                         errorBanner = "LID capture failed: ${e.message}"
                     )
                 }
+            } finally {
+                lidKeepRecording.set(false)
             }
         }
     }
 
     private fun stopLidRecording() {
-        lidJob?.cancel()
-        lidJob = null
+        lidKeepRecording.set(false)
     }
 
     fun analyzeLidAudioUri(uri: Uri) {
@@ -870,6 +1136,9 @@ class TinyAsrViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        liveKeepRecording.set(false)
+        lidKeepRecording.set(false)
+        stopPlayback()
         liveJob?.cancel()
         fileJob?.cancel()
         lidJob?.cancel()
